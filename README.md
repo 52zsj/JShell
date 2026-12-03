@@ -27,7 +27,7 @@
 - **多标签会话**：`⌘ 1..9`（Windows `Ctrl 1..9`）快速切换，中键关闭
 - **标签与分组**：标签栏「关闭全部」一键清场（就地确认）；分组名可重命名，整组主机一起改（同名自动合并）
 - **配置包支持 WebDAV**：导出/导入复用自动同步的 WebDAV 凭据，固定文件名不会越堆越多
-- **文件传输**：rsync 参数按本机能力实测拼装，Windows 的 cwRsync 2.6.9 会自动降级；也可用 SFTP 面板
+- **文件传输**：rsync 参数按本机能力实测拼装，Windows 路径自动适配三种写法；也可用 SFTP 面板
 - **端口转发（-L）**：本机端口经 SSH 送到远端，连内网数据库/管理面板不用装额外组件；规则可保存、可停止/重启，连接断开自动停止
 - **导入 `~/.ssh/config`**：一键把既有配置搬进来（跳过通配符与 Match 块，同机多别名自动合并）
 - **终端外观**：光标形状（竖线/方块/下划线）与行高可调，实时生效
@@ -108,9 +108,9 @@ node scripts/build-all.mjs --dir                       # 只产出免安装目�
 
 | 平台 | 安装版 | 便携版 |
 | --- | --- | --- |
-| macOS | `JShell-0.11.40-arm64.dmg` / `.zip`、`x64` 同名文件 | `JShell-0.11.40-<架构>-portable.zip`（解压即用） |
-| Windows | `JShell-0.11.40-x64-setup.exe`（简体中文 NSIS 向导） | `JShell-0.11.40-x64-portable.exe`（单文件） |
-| Linux | `JShell-0.11.40-x64.AppImage` / `.deb` | — |
+| macOS | `JShell-0.11.41-arm64.dmg` / `.zip`、`x64` 同名文件 | `JShell-0.11.41-<架构>-portable.zip`（解压即用） |
+| Windows | `JShell-0.11.41-x64-setup.exe`（简体中文 NSIS 向导） | `JShell-0.11.41-x64-portable.exe`（单文件） |
+| Linux | `JShell-0.11.41-x64.AppImage` / `.deb` | — |
 
 ### 发版（推 GitHub Release）
 

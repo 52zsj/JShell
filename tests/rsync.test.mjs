@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildRsyncArgs,
+  localPathVariants,
   buildSshCommand,
   parseProgressLine,
   summarizeRsyncError
@@ -122,8 +123,10 @@ test('认证失败 / 超时 / 旧版本都能归类', () => {
   assert.ok(summarizeRsyncError('Permission denied (publickey).').includes('认证或权限不足'))
   assert.ok(summarizeRsyncError('ssh: connect to host a.com port 22: Connection timed out').includes('超时'))
   // 参数不被接受时不再笼统说「版本过旧」，要给出可执行的下一步
+  // unknown option 才算"参数不被接受"，并点名具体参数
   const compat = summarizeRsyncError('rsync: --append-verify: unknown option')
-  assert.ok(compat.includes('不支持所需的参数'), compat)
+  assert.ok(compat.includes('不认参数'), compat)
+  assert.ok(compat.includes('--append-verify'), compat)
   assert.ok(compat.includes('SFTP'), compat)
 })
 
@@ -212,4 +215,28 @@ test('第三档只保留 -a，确保任何 rsync 都能跑起来', () => {
     }
   )
   assert.deepEqual(args, ['-a', '-e', 'ssh -p 22', '/a', '/b'])
+})
+
+test('`rsync -v` 那种用法错误不会被说成"版本过旧"', () => {
+  const raw = [
+    'rsync  version 3.5.1  protocol version 33',
+    'Copyright (C) 1996-2026 by Andrew Tridgell, Wayne Davison, and others.',
+    'Web site: https://rsync.samba.org/',
+    'rsync error: syntax or usage error (code 1) at main.c(1860) [client=3.5.1]'
+  ].join('\n')
+  const message = summarizeRsyncError(raw)
+  assert.ok(message.includes('路径或参数写法有问题'), message)
+  assert.equal(message.includes('版本'), false, message)
+  assert.ok(message.includes('syntax or usage error'), message)
+})
+
+test('Windows 本地路径给出三种写法', () => {
+  assert.deepEqual(localPathVariants('C:\\Users\\Administrator\\a', 'win32'), [
+    'C:\\Users\\Administrator\\a',
+    'C:/Users/Administrator/a',
+    '/cygdrive/c/Users/Administrator/a'
+  ])
+  assert.deepEqual(localPathVariants('D:/data/x', 'win32'), ['D:/data/x', '/cygdrive/d/data/x'])
+  assert.deepEqual(localPathVariants('/var/www', 'win32'), ['/var/www'])
+  assert.deepEqual(localPathVariants('C:\\a', 'darwin'), ['C:\\a'])
 })

@@ -16,6 +16,7 @@ import { expandUserPath } from '../../shared/paths'
 import {
   buildRsyncArgs,
   buildSshCommand,
+  localPathVariants,
   parseProgressLine,
   summarizeRsyncError
 } from '../../shared/rsync'
@@ -462,15 +463,26 @@ export class RsyncService {
      * Windows 上大量用户装的是 cwRsync 2.6.9：它不认 `--info=progress2`、`--append-verify`、`-s`，
      * 一上来就 `unknown option` 退出，过去会被我们翻译成「版本过旧」——其实只要降级参数就能传。
      */
-    const attempt = (stage: number): Promise<void> =>
+    // Windows 上路径写法有好几种（C:\ / C:/ / /cygdrive/c/），失败时逐个换
+    const variantCount = Math.max(
+      localPathVariants(source.path).length,
+      localPathVariants(target.path).length
+    )
+    const pickPath = (endpoint: RsyncEndpoint, index: number): string => {
+      if (endpoint.kind !== 'local') return endpoint.path
+      const list = localPathVariants(endpoint.path)
+      return list[Math.min(index, list.length - 1)]
+    }
+
+    const attempt = (variant: number, stage: number): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         const args = buildRsyncArgs(plan, {
           capability,
           compat: stage > 0,
           compatLevel: stage,
           sshCommand,
-          source: this.specOf(source, host, capability),
-          target: this.specOf(target, host, capability)
+          source: this.specOf(source, host, capability, pickPath(source, variant)),
+          target: this.specOf(target, host, capability, pickPath(target, variant))
         })
         // 完整命令行进日志：Windows 上排查 rsync 只能靠这个
         const tag = stage === 0 ? '' : stage === 1 ? '（兼容参数）' : '（最小参数）'
@@ -536,19 +548,37 @@ export class RsyncService {
       })
 
     try {
-      // 0 = 按实测能力；1 = 去掉 3.x 参数；2 = 只留 -a。
-      // 每次都只在"参数不被接受"时降级，真正连不上/权限问题不重试。
-      for (let stage = 0; ; stage += 1) {
-        try {
-          await attempt(stage)
-          return
-        } catch (err) {
-          const raw = String((err as Error & { raw?: string }).raw ?? '')
-          if (stage >= 2 || !/unknown option|syntax or usage error/i.test(raw)) throw err
-          log.warn(`rsync 不接受参数，降级到第 ${stage + 1} 档重试`, raw.slice(0, 400))
-          internal.task.message =
-            stage === 0 ? '本机 rsync 参数不兼容，正在降级重试…' : '再降一级参数重试…'
-          this.publish(internal)
+      // 两类失败分开处理：
+      //  - unknown option → 参数不被接受，降级（stage 0→1→2）
+      //  - syntax or usage error → 命令行写法问题，换路径形态（variant）再试
+      for (let variant = 0; variant < variantCount; variant += 1) {
+        for (let stage = 0; ; stage += 1) {
+          try {
+            await attempt(variant, stage)
+            return
+          } catch (err) {
+            const raw = String((err as Error & { raw?: string }).raw ?? '')
+            const unknownOption = /unknown option/i.test(raw)
+            const usageError = /syntax or usage error/i.test(raw)
+            if (!unknownOption && !usageError) throw err
+
+            if (usageError) {
+              // 参数没问题，是路径/写法：换下一种形态
+              if (variant + 1 < variantCount) {
+                log.warn(`rsync 报用法错误，换路径写法重试（${variant + 1}/${variantCount}）`, raw.slice(0, 300))
+                internal.task.message = '路径写法不被接受，正在换格式重试…'
+                this.publish(internal)
+                break
+              }
+              throw err
+            }
+
+            if (stage >= 2) throw err
+            log.warn(`rsync 不认识某个参数，降级到第 ${stage + 1} 档`, raw.slice(0, 300))
+            internal.task.message =
+              stage === 0 ? '本机 rsync 参数不兼容，正在降级重试…' : '再降一级参数重试…'
+            this.publish(internal)
+          }
         }
       }
     } finally {
@@ -679,9 +709,10 @@ public class Askpass {
   private specOf(
     endpoint: RsyncEndpoint,
     host: HostProfile | null,
-    capability: RsyncCapability
+    capability: RsyncCapability,
+    localPathOverride?: string
   ): string {
-    if (endpoint.kind === 'local') return endpoint.path
+    if (endpoint.kind === 'local') return localPathOverride ?? endpoint.path
     if (!host) throw new Error('远端主机不存在')
     // rsync 2.6.9 没有 --protect-args，远端路径要自带引号，否则含空格会被拆开
     const remotePath = capability.protectArgs

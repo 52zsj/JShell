@@ -68,6 +68,25 @@ export function buildSshCommand(host: HostProfile, keyPath?: string, knownHostsP
   return parts.join(' ')
 }
 
+/**
+ * Windows 上同一个路径有好几种写法，不同 rsync 构建认的不一样：
+ *   C:\Users\a  /  C:/Users/a  /  /cygdrive/c/Users/a
+ * 这里按"最可能被接受"的顺序给出候选，失败时逐个试。
+ */
+export function localPathVariants(value: string, platform: string = process.platform): string[] {
+  if (platform !== 'win32') return [value]
+  const matched = /^([A-Za-z]):[\\/](.*)$/.exec(value)
+  if (!matched) return [value]
+  const drive = matched[1].toLowerCase()
+  const rest = matched[2].replace(/\\/g, '/')
+  const list = [value]
+  const forward = `${matched[1]}:/${rest}`
+  if (!list.includes(forward)) list.push(forward)
+  const cygwin = `/cygdrive/${drive}/${rest}`
+  if (!list.includes(cygwin)) list.push(cygwin)
+  return list
+}
+
 export interface RsyncArgContext {
   capability: RsyncCapability
   /** 可选的远端 ssh 命令（本机 <-> 远端时必须提供） */
@@ -170,13 +189,23 @@ export function summarizeRsyncError(raw: string): string {
   if (/Operation timed out|Connection timed out|timed out/i.test(text)) {
     return '连接超时：请检查网络，或把重试次数调高后重试。'
   }
-  if (/unknown option|syntax or usage error/i.test(text)) {
-    // 到这里说明三档参数都试过了：确实有参数这条 rsync 不认识
+  // 参数不认识：这才是"版本/构建不支持"的信号
+  if (/unknown option/i.test(text)) {
     const option = /:?\s*(--?[\w-]+):\s*unknown option/i.exec(text)?.[1]
     return (
-      `本机 rsync 不支持所需的参数${option ? `（${option}）` : ''}，已自动降级重试仍失败` +
-      '（多见于 Windows 上的旧版 cwRsync）。可在「文件」面板用 SFTP 传输，或安装 rsync 3.x。'
+      `本机 rsync 不认参数${option ? `「${option}」` : ''}，已自动降级重试仍失败。` +
+      '可在「文件」面板用 SFTP 传输，或换用 rsync 3.x。'
     )
+  }
+  // 「syntax or usage error」是 rsync 的通用报错：命令行拼错了（常见是路径写法），
+  // 不是版本问题 —— `rsync -v` 只给一个参数时也会打这句。
+  if (/syntax or usage error/i.test(text)) {
+    const detail = text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line && !/^rsync\s+version|^Copyright|^Web site|^Capabilities/i.test(line))
+      .pop()
+    return `rsync 拒绝执行这个命令（路径或参数写法有问题）${detail ? `：${detail.slice(0, 160)}` : ''}`
   }
 
   // 兜底：去掉编译路径与堆栈噪音，只留一句
