@@ -50,8 +50,10 @@ function shellQuote(value: string): string {
  * 也避免与用户在终端里已有的记录互相冲突（同一台机器两套指纹会直接失败）。
  */
 export function buildSshCommand(host: HostProfile, keyPath?: string, knownHostsPath?: string, sshBinary = 'ssh'): string {
+  // Windows 上 ssh.exe 常在 "C:\Program Files\..." 里：带空格必须引号，否则 rsync 拆分 -e 时会截断
+  const exe = /\s/.test(sshBinary) ? shellQuote(sshBinary) : sshBinary
   const parts = [
-    sshBinary,
+    exe,
     '-p',
     String(host.port),
     '-o',
@@ -75,18 +77,22 @@ export interface RsyncArgContext {
   target: string
   /** 兼容模式：老版本 rsync 不支持 3.x 的参数时降级 */
   compat?: boolean
+  /** 兼容档位：1 = 去掉 3.x 参数，2 = 只留 -a */
+  compatLevel?: number
 }
 
 /** 构造 rsync 参数；单独导出便于单测 */
 export function buildRsyncArgs(plan: RsyncPlan, ctx: RsyncArgContext): string[] {
   const { capability } = ctx
   if (ctx.compat) return buildCompatArgs(plan, ctx)
-  const args = [
-    '-a',
-    '--partial',
-    capability.appendVerify ? '--append-verify' : '--append',
-    '--human-readable'
-  ]
+  const canAppendVerify = capability.appendVerify
+  // 注意：--append 在 2.6.x 上不存在，不能拿它当"降级方案"
+  const canAppend = capability.append ?? false
+  const args = ['-a']
+  if (capability.partial !== false) args.push('--partial')
+  if (canAppendVerify) args.push('--append-verify')
+  else if (canAppend) args.push('--append')
+  if (capability.humanReadable !== false) args.push('--human-readable')
   if (capability.progress2) args.push('--info=progress2', '--no-inc-recursive')
   else args.push('--progress')
   // 3.0+ 用 -s 让远端路径不被 shell 二次解析；旧版由调用方给路径加引号
@@ -110,7 +116,15 @@ export function buildRsyncArgs(plan: RsyncPlan, ctx: RsyncArgContext): string[] 
  * 这里只保留 2.6 也支持的旗标，退化成「逐行进度 + 整体重传」，能传完比传得漂亮重要。
  */
 function buildCompatArgs(plan: RsyncPlan, ctx: RsyncArgContext): string[] {
-  const args = ['-a', '--partial', '--human-readable', '--progress']
+  // 最低档：只留 -a，能连上能传就行
+  if (ctx.compatLevel === 2) {
+    const minimal = ['-a']
+    if (ctx.sshCommand) minimal.push('-e', ctx.sshCommand)
+    minimal.push(ctx.source, ctx.target)
+    return minimal
+  }
+  // 第一档：只用 2.6 时代就有的旗标（--partial / --progress / -z），不碰 3.x 的东西
+  const args = ['-a', '--partial', '--progress']
   if (plan.options.compress) args.push('-z')
   if (plan.options.deleteExtraneous) args.push('--delete')
   for (const rule of plan.options.exclude.split(/[\n,]/).map((item) => item.trim())) {
@@ -157,8 +171,12 @@ export function summarizeRsyncError(raw: string): string {
     return '连接超时：请检查网络，或把重试次数调高后重试。'
   }
   if (/unknown option|syntax or usage error/i.test(text)) {
-    // 已自动用兼容参数重试过还到这里，说明确实是本机 rsync 太老或包装脚本有问题
-    return '本机 rsync 不支持所需的参数（多见于 Windows 上的旧版 cwRsync）：请升级到 3.1+，或改用「文件」面板走 SFTP 传输。'
+    // 到这里说明三档参数都试过了：确实有参数这条 rsync 不认识
+    const option = /:?\s*(--?[\w-]+):\s*unknown option/i.exec(text)?.[1]
+    return (
+      `本机 rsync 不支持所需的参数${option ? `（${option}）` : ''}，已自动降级重试仍失败` +
+      '（多见于 Windows 上的旧版 cwRsync）。可在「文件」面板用 SFTP 传输，或安装 rsync 3.x。'
+    )
   }
 
   // 兜底：去掉编译路径与堆栈噪音，只留一句

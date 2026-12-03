@@ -67,7 +67,7 @@ export class RsyncService {
     return new Promise((resolve) => {
       const binary = this.resolveRsyncBinary()
       log.info(`检测本机 rsync：${binary}`)
-      execFile(binary, ['--version'], { timeout: 4000 }, (err, stdout) => {
+      execFile(binary, ['--version'], { timeout: 4000 }, async (err, stdout) => {
         if (err) {
           log.warn('rsync 检测失败', {
             code: (err as NodeJS.ErrnoException).code,
@@ -88,16 +88,38 @@ export class RsyncService {
         const first = String(stdout).split('\n')[0] ?? ''
         const version = /(\d+\.\d+(?:\.\d+)?)/.exec(first)?.[1] ?? ''
         log.info(`rsync 版本：${version}`)
-        const major = Number(version.split('.')[0] || 0)
-        const minor = Number(version.split('.')[1] || 0)
+
+        // 逐个实测：只信"这条命令能不能跑通"，不信版本号。
+        // 2.6.9 与 3.x 的差别不止版本号——有的构建还缺 --human-readable / --append。
+        const supports = (flag: string): Promise<boolean> =>
+          new Promise((done) => {
+            execFile(binary, [flag, '--version'], { timeout: 2500 }, (probeErr) => done(!probeErr))
+          })
+        const [progress2, appendVerify, protectArgs, append, humanReadable, partial] =
+          await Promise.all([
+            supports('--info=progress2'),
+            supports('--append-verify'),
+            supports('-s'),
+            supports('--append'),
+            supports('--human-readable'),
+            supports('--partial')
+          ])
+
         this.capability = {
           available: true,
           version,
-          progress2: major > 3 || (major === 3 && minor >= 1),
-          appendVerify: major >= 3,
-          protectArgs: major >= 3,
+          progress2,
+          appendVerify,
+          protectArgs,
+          append,
+          humanReadable,
+          partial,
           binary
         }
+        log.info(
+          `rsync 能力：progress2=${progress2} appendVerify=${appendVerify} append=${append} ` +
+            `protectArgs=${protectArgs} human=${humanReadable} partial=${partial}`
+        )
         resolve(this.capability)
       })
     })
@@ -440,17 +462,19 @@ export class RsyncService {
      * Windows 上大量用户装的是 cwRsync 2.6.9：它不认 `--info=progress2`、`--append-verify`、`-s`，
      * 一上来就 `unknown option` 退出，过去会被我们翻译成「版本过旧」——其实只要降级参数就能传。
      */
-    const attempt = (compat: boolean): Promise<void> =>
+    const attempt = (stage: number): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         const args = buildRsyncArgs(plan, {
           capability,
-          compat,
+          compat: stage > 0,
+          compatLevel: stage,
           sshCommand,
           source: this.specOf(source, host, capability),
           target: this.specOf(target, host, capability)
         })
         // 完整命令行进日志：Windows 上排查 rsync 只能靠这个
-        log.info(`rsync 启动${compat ? '（兼容参数）' : ''}：${capability.binary} ${args.join(' ')}`)
+        const tag = stage === 0 ? '' : stage === 1 ? '（兼容参数）' : '（最小参数）'
+        log.info(`rsync 启动${tag} [rsync ${capability.version}]：${capability.binary} ${args.join(' ')}`)
 
         let stderr = ''
         let lastEmit = 0
@@ -512,14 +536,21 @@ export class RsyncService {
       })
 
     try {
-      await attempt(false)
-    } catch (err) {
-      const raw = String((err as Error & { raw?: string }).raw ?? '')
-      if (!/unknown option|syntax or usage error/i.test(raw)) throw err
-      log.warn('rsync 不接受某个参数，改用兼容参数重试', raw.slice(0, 400))
-      internal.task.message = '本机 rsync 较旧，正在用兼容参数重试…'
-      this.publish(internal)
-      await attempt(true)
+      // 0 = 按实测能力；1 = 去掉 3.x 参数；2 = 只留 -a。
+      // 每次都只在"参数不被接受"时降级，真正连不上/权限问题不重试。
+      for (let stage = 0; ; stage += 1) {
+        try {
+          await attempt(stage)
+          return
+        } catch (err) {
+          const raw = String((err as Error & { raw?: string }).raw ?? '')
+          if (stage >= 2 || !/unknown option|syntax or usage error/i.test(raw)) throw err
+          log.warn(`rsync 不接受参数，降级到第 ${stage + 1} 档重试`, raw.slice(0, 400))
+          internal.task.message =
+            stage === 0 ? '本机 rsync 参数不兼容，正在降级重试…' : '再降一级参数重试…'
+          this.publish(internal)
+        }
+      }
     } finally {
       secrets.cleanup()
     }

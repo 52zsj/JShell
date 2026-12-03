@@ -105,10 +105,16 @@ export interface RsyncCapability {
   version: string
   /** 是否支持 --info=progress2（3.1+） */
   progress2: boolean
-  /** 是否支持 --append-verify（3.0+）；旧版退化为 --append */
+  /** 是否支持 --append-verify（3.0+） */
   appendVerify: boolean
-  /** 是否支持 -s / --protect-args（3.0+）；旧版改为给远端路径加引号 */
+  /** 是否支持 -s / --protect-args（3.0+） */
   protectArgs: boolean
+  /** 是否支持 --append（3.0+；2.6 没有） */
+  append?: boolean
+  /** 是否支持 --human-readable（个别老构建只有 -h） */
+  humanReadable?: boolean
+  /** 是否支持 --partial */
+  partial?: boolean
   binary: string
 }
 

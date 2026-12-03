@@ -86,7 +86,8 @@ test('旧版 rsync 退化到逐文件进度，并支持 --delete/排除', () => 
     }
   )
   assert.ok(args.includes('--progress'))
-  assert.ok(args.includes('--append'))
+  // 2.6.9 既没有 --append-verify 也没有 --append：不能拿后者当降级方案
+  assert.equal(args.includes('--append'), false)
   assert.equal(args.includes('--append-verify'), false)
   assert.equal(args.includes('-s'), false)
   assert.equal(args.includes('--info=progress2'), false)
@@ -164,4 +165,51 @@ test('兼容参数只带 2.6 也认识的旗标（Windows 上的旧 cwRsync）',
   // 排除规则与压缩仍要保留，否则兼容模式下行为差别太大
   assert.ok(args.includes('-z'))
   assert.ok(args.includes('--exclude'))
+})
+
+test('按实测能力拼参数：老构建缺 --human-readable 时不带它', () => {
+  const args = buildRsyncArgs(
+    { source: '/a', target: '/b', options: { compress: false, deleteExtraneous: false, exclude: '', retries: 0 } },
+    {
+      capability: {
+        available: true,
+        version: '2.6.9',
+        progress2: false,
+        appendVerify: false,
+        protectArgs: false,
+        append: true,
+        humanReadable: false,
+        partial: true,
+        binary: 'rsync'
+      },
+      source: '/a',
+      target: '/b'
+    }
+  )
+  assert.ok(args.includes('--append'))
+  assert.equal(args.includes('--human-readable'), false)
+  assert.ok(args.includes('--partial'))
+  assert.ok(args.includes('--progress'))
+})
+
+test('第三档只保留 -a，确保任何 rsync 都能跑起来', () => {
+  const args = buildRsyncArgs(
+    { source: '/a', target: '/b', options: { compress: true, deleteExtraneous: true, exclude: 'x', retries: 0 } },
+    {
+      capability: {
+        available: true,
+        version: '2.6.9',
+        progress2: false,
+        appendVerify: false,
+        protectArgs: false,
+        binary: 'rsync'
+      },
+      compat: true,
+      compatLevel: 2,
+      sshCommand: 'ssh -p 22',
+      source: '/a',
+      target: '/b'
+    }
+  )
+  assert.deepEqual(args, ['-a', '-e', 'ssh -p 22', '/a', '/b'])
 })
